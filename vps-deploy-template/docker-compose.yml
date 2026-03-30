@@ -1,0 +1,97 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${PROJECT:-${DOCKER_CONTAINER_PREFIX:-app}}:latest
+    container_name: ${PROJECT:-${DOCKER_CONTAINER_PREFIX:-app}}-app
+    restart: always
+    # depends_on:
+    #   - db
+    #   - redis
+    ports:
+      - "${HOST_PORT:-}:${APP_PORT}"
+    environment:
+      APP_PORT: ${APP_PORT}
+    env_file:
+      - ${DOCKER_ENV_FILE:-.env}
+    networks:
+      - edge
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    deploy:
+      resources:
+        limits:
+          cpus: "${APP_CPUS:-0.5}"
+          memory: ${APP_MEMORY:-400M}
+        reservations:
+          cpus: "${APP_CPUS_RESERVATION:-0.2}"
+          memory: ${APP_MEMORY_RESERVATION:-200M}
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  # db:
+  #   image: postgres:14
+  #   container_name: ${PROJECT:-${DOCKER_CONTAINER_PREFIX:-app}}-db
+  #   restart: always
+  #   environment:
+  #     POSTGRES_USER: ${DATABASE_USER}
+  #     POSTGRES_PASSWORD: ${DATABASE_PASSWORD}
+  #     POSTGRES_DB: ${DATABASE}
+  #   # ports:
+  #   #   - "${DATABASE_PORT:-5433}:5432"
+  #   volumes:
+  #     - db_data:/var/lib/postgresql/data
+  #   networks:
+  #     - edge
+  #   logging:
+  #     driver: "json-file"
+  #     options:
+  #       max-size: "10m"
+  #       max-file: "5"
+
+  # redis:
+  #   image: redis:7-alpine
+  #   container_name: ${PROJECT:-${DOCKER_CONTAINER_PREFIX:-app}}-redis
+  #   restart: always
+  #   command: redis-server
+  #   volumes:
+  #     - redis_data:/data
+  #   networks:
+  #     - edge
+  #   logging:
+  #     driver: "json-file"
+  #     options:
+  #       max-size: "10m"
+  #       max-file: "5"
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: ${PROJECT:-${DOCKER_CONTAINER_PREFIX:-app}}-cf
+    restart: always
+    depends_on:
+      - app
+    volumes:
+      - /etc/cloudflared:/etc/cloudflared:ro
+    command: tunnel --config /etc/cloudflared/${PROJECT:-${DOCKER_CONTAINER_PREFIX:-app}}.yml run
+    networks:
+      - edge
+    profiles:
+      - cloudflare
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+networks:
+  edge:
+    name: ${PROJECT:-${DOCKER_CONTAINER_PREFIX:-app}}_edge
+    external: true
+
+# volumes:
+#   db_data:
+# redis_data:
