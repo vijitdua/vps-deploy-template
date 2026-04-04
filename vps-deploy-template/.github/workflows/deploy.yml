@@ -5,18 +5,22 @@ on:
 
 env:
   # Per-project Variables (Repo → Settings → Variables)
-  PROJECT: ${{ vars.PROJECT }}        # e.g. api-innogreet-com
-  DOMAIN: ${{ vars.DOMAIN }}          # e.g. api.innogreet.com
-  APP_PORT: ${{ vars.APP_PORT }}      # container listen port, e.g. 3020
-  HOST_PORT: ${{ vars.HOST_PORT }}    # optional host bind, e.g. 3020 or empty
-  CF_TUNNEL_ID: ${{ vars.CF_TUNNEL_ID }}  # Tunnel UUID
-  # Resource limits for app (override in repo vars to tune)
-  APP_CPUS: ${{ vars.APP_CPUS || '0.5' }}
-  APP_MEMORY: ${{ vars.APP_MEMORY || '400M' }}
-  APP_CPUS_RESERVATION: ${{ vars.APP_CPUS_RESERVATION || '0.2' }}
-  APP_MEMORY_RESERVATION: ${{ vars.APP_MEMORY_RESERVATION || '200M' }}
-  # SSH auth: set vars.SSH_AUTH_METHOD to "key" for key-based auth; otherwise uses password (default)
-  SSH_AUTH_METHOD: ${{ vars.SSH_AUTH_METHOD || 'password' }}
+  PROJECT_VAL: ${{ vars.PROJECT }}
+  DOMAIN_VAL: ${{ vars.DOMAIN }}
+  APP_PORT_VAL: ${{ vars.APP_PORT }}
+  HOST_PORT_VAL: ${{ vars.HOST_PORT }}
+  CF_TUNNEL_ID_VAL: ${{ vars.CF_TUNNEL_ID }}
+  APP_CPUS_VAL: ${{ vars.APP_CPUS || '0.5' }}
+  APP_MEMORY_VAL: ${{ vars.APP_MEMORY || '400M' }}
+  APP_CPUS_RESERVATION_VAL: ${{ vars.APP_CPUS_RESERVATION || '0.2' }}
+  APP_MEMORY_RESERVATION_VAL: ${{ vars.APP_MEMORY_RESERVATION || '200M' }}
+  SSH_AUTH_METHOD_VAL: ${{ vars.SSH_AUTH_METHOD || 'password' }}
+  SSH_USERNAME_VAL: ${{ secrets.SSH_USERNAME }}
+  SSH_HOST_VAL: ${{ secrets.SSH_HOST }}
+  SSH_PASSWORD_VAL: ${{ secrets.SSH_PASSWORD }}
+  SSH_PRIVATE_KEY_VAL: ${{ secrets.SSH_PRIVATE_KEY }}
+  ENV_FILE_VAL: ${{ secrets.ENV_FILE }}
+  CF_TUNNEL_CRED_B64_VAL: ${{ secrets.CF_TUNNEL_CRED_B64 }}
 
 jobs:
   deploy:
@@ -26,6 +30,88 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Resolve deploy configuration
+        env:
+          PROJECT: ${{ env.PROJECT_VAL }}
+          DOMAIN: ${{ env.DOMAIN_VAL }}
+          APP_PORT: ${{ env.APP_PORT_VAL }}
+          HOST_PORT: ${{ env.HOST_PORT_VAL }}
+          CF_TUNNEL_ID: ${{ env.CF_TUNNEL_ID_VAL }}
+          APP_CPUS: ${{ env.APP_CPUS_VAL }}
+          APP_MEMORY: ${{ env.APP_MEMORY_VAL }}
+          APP_CPUS_RESERVATION: ${{ env.APP_CPUS_RESERVATION_VAL }}
+          APP_MEMORY_RESERVATION: ${{ env.APP_MEMORY_RESERVATION_VAL }}
+          SSH_AUTH_METHOD: ${{ env.SSH_AUTH_METHOD_VAL }}
+          SSH_USERNAME: ${{ env.SSH_USERNAME_VAL }}
+          SSH_HOST: ${{ env.SSH_HOST_VAL }}
+          SSH_PASSWORD: ${{ env.SSH_PASSWORD_VAL }}
+          SSH_PRIVATE_KEY: ${{ env.SSH_PRIVATE_KEY_VAL }}
+          ENV_FILE: ${{ env.ENV_FILE_VAL }}
+          CF_TUNNEL_CRED_B64: ${{ env.CF_TUNNEL_CRED_B64_VAL }}
+        run: |
+          set -e
+          SSH_AUTH_METHOD="${SSH_AUTH_METHOD:-password}"
+
+          if [ -z "${PROJECT}" ] || [ -z "${APP_PORT}" ] || [ -z "${SSH_USERNAME}" ] || [ -z "${SSH_HOST}" ] || [ -z "${ENV_FILE}" ]; then
+            echo "Missing required deploy configuration (PROJECT, APP_PORT, SSH_USERNAME, SSH_HOST, ENV_FILE secret)."
+            exit 1
+          fi
+
+          if [ -n "${CF_TUNNEL_ID}" ] && [ -z "${DOMAIN}" ]; then
+            echo "Missing DOMAIN while CF_TUNNEL_ID is set."
+            exit 1
+          fi
+
+          if [ "${SSH_AUTH_METHOD}" != "key" ] && [ "${SSH_AUTH_METHOD}" != "password" ]; then
+            echo "Invalid SSH_AUTH_METHOD '${SSH_AUTH_METHOD}'. Use 'password' or 'key'."
+            exit 1
+          fi
+
+          if [ "${SSH_AUTH_METHOD}" = "key" ] && [ -z "${SSH_PRIVATE_KEY}" ]; then
+            echo "Missing SSH private key while SSH_AUTH_METHOD=key."
+            exit 1
+          fi
+
+          if [ "${SSH_AUTH_METHOD}" = "password" ] && [ -z "${SSH_PASSWORD}" ]; then
+            echo "Missing SSH password while SSH_AUTH_METHOD=password."
+            exit 1
+          fi
+
+          if [ -n "${CF_TUNNEL_ID}" ] && [ -z "${CF_TUNNEL_CRED_B64}" ]; then
+            echo "Missing CF tunnel credentials while CF_TUNNEL_ID is set."
+            exit 1
+          fi
+
+          {
+            echo "PROJECT=${PROJECT}"
+            echo "DOMAIN=${DOMAIN}"
+            echo "APP_PORT=${APP_PORT}"
+            echo "HOST_PORT=${HOST_PORT}"
+            echo "CF_TUNNEL_ID=${CF_TUNNEL_ID}"
+            echo "APP_CPUS=${APP_CPUS}"
+            echo "APP_MEMORY=${APP_MEMORY}"
+            echo "APP_CPUS_RESERVATION=${APP_CPUS_RESERVATION}"
+            echo "APP_MEMORY_RESERVATION=${APP_MEMORY_RESERVATION}"
+            echo "SSH_AUTH_METHOD=${SSH_AUTH_METHOD}"
+            echo "SSH_USERNAME=${SSH_USERNAME}"
+            echo "SSH_HOST=${SSH_HOST}"
+            echo "SSH_PASSWORD=${SSH_PASSWORD}"
+            echo "CF_TUNNEL_CRED_B64=${CF_TUNNEL_CRED_B64}"
+          } >> "$GITHUB_ENV"
+
+          {
+            echo "SSH_PRIVATE_KEY<<CURSOR_SSH_KEY_EOF"
+            echo "${SSH_PRIVATE_KEY}"
+            echo "CURSOR_SSH_KEY_EOF"
+            echo "ENV_FILE<<CURSOR_ENV_FILE_EOF"
+            echo "${ENV_FILE}"
+            echo "CURSOR_ENV_FILE_EOF"
+          } >> "$GITHUB_ENV"
+
+      - name: Compute deploy metadata
+        run: |
+          echo "GIT_DEPLOYED_AT=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_ENV"
+
       - name: Install sshpass (password auth only)
         if: env.SSH_AUTH_METHOD != 'key'
         run: sudo apt-get update && sudo apt-get install -y sshpass
@@ -33,43 +119,49 @@ jobs:
       - name: Setup SSH key (key auth only)
         if: env.SSH_AUTH_METHOD == 'key'
         env:
-          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_PRIVATE_KEY: ${{ env.SSH_PRIVATE_KEY }}
         run: |
           mkdir -p ~/.ssh
-          echo "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          sed -i 's/\r$//' ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
+          head -1 ~/.ssh/deploy_key | grep -q "BEGIN.*PRIVATE KEY" || (echo "Key file missing BEGIN line" && exit 1)
 
-      - name: Create .env file for build
+      - name: Create environment file for build
+        env:
+          ENV_FILE_CONTENT: ${{ env.ENV_FILE }}
+          TARGET_BRANCH: ${{ github.ref_name }}
+          TARGET_SHA: ${{ github.sha }}
+          DEPLOYED_AT: ${{ env.GIT_DEPLOYED_AT }}
+          SSH_HOST: ${{ env.SSH_HOST }}
         run: |
-          echo "${{ secrets.ENV_FILE }}" > .env
-          echo "GIT_BRANCH=${{ github.ref_name }}" >> .env
-          echo "GIT_COMMIT=${{ github.sha }}" >> .env
-    
-      - name: Build images with docker-compose
+          set -e
+          echo "DOCKER_ENV_FILE=.env" >> "$GITHUB_ENV"
+          printf '%s\n' "$ENV_FILE_CONTENT" > .env
+          echo "GIT_BRANCH=$TARGET_BRANCH" >> .env
+          echo "GIT_COMMIT=$TARGET_SHA" >> .env
+          echo "GIT_DEPLOYED_AT=$DEPLOYED_AT" >> .env
+          if ! grep -qE '^EXTERNAL_ACCESS_HOST=' .env 2>/dev/null; then
+            echo "EXTERNAL_ACCESS_HOST=$SSH_HOST" >> .env
+          fi
+
+      - name: Build images with docker compose
         run: |
-          # Export variables needed for docker-compose.yml
-          export PROJECT='${PROJECT}'
-          export APP_PORT='${APP_PORT}'
-          export HOST_PORT='${HOST_PORT}'
-          # Extract database variables from .env for docker-compose
+          export PROJECT="$PROJECT"
+          export APP_PORT="$APP_PORT"
+          export HOST_PORT="$HOST_PORT"
           export DATABASE_USER=$(grep -E '^DATABASE_USER=' .env | cut -d'=' -f2- || echo 'postgres')
           export DATABASE_PASSWORD=$(grep -E '^DATABASE_PASSWORD=' .env | cut -d'=' -f2- || echo '')
           export DATABASE=$(grep -E '^DATABASE=' .env | cut -d'=' -f2- || echo 'app')
-          # Build images defined in docker-compose.yml
-          docker-compose build
+          docker compose build
 
       - name: Save built images
         run: |
-          # Get all images that were built (services with build context)
-          # docker-compose config --images shows all images, but we only need built ones
-          # Save the main app image (always built)
           if docker images --format '{{.Repository}}:{{.Tag}}' | grep -q "^${PROJECT}:latest"; then
-            docker save -o ${PROJECT}.tar ${PROJECT}:latest
+            docker save -o "${PROJECT}.tar" "${PROJECT}:latest"
             echo "Saved ${PROJECT}.tar"
           fi
-          # Save any other custom images that were built
-          # Check for images matching the project pattern
-          docker images --format '{{.Repository}}:{{.Tag}}' | grep "^${PROJECT}" | while read img; do
+          docker images --format '{{.Repository}}:{{.Tag}}' | grep "^${PROJECT}" | while read -r img; do
             if [ "$img" != "${PROJECT}:latest" ]; then
               tar_name=$(echo "$img" | tr '/:' '_').tar
               docker save -o "$tar_name" "$img"
@@ -78,76 +170,120 @@ jobs:
           done || true
 
       - name: Ensure remote dir
+        env:
+          SSH_USERNAME: ${{ env.SSH_USERNAME }}
+          SSH_HOST: ${{ env.SSH_HOST }}
+          SSH_PASSWORD: ${{ env.SSH_PASSWORD }}
+          SSH_AUTH_METHOD: ${{ env.SSH_AUTH_METHOD }}
         run: |
-          SSH_TARGET="${{ secrets.SSH_USERNAME }}@${{ secrets.SSH_HOST }}"
-          if [ "${{ env.SSH_AUTH_METHOD }}" = "key" ]; then
+          SSH_TARGET="$SSH_USERNAME@$SSH_HOST"
+          if [ "$SSH_AUTH_METHOD" = "key" ]; then
             SSH_CMD="ssh -i $HOME/.ssh/deploy_key -o StrictHostKeyChecking=no"
-            SCP_CMD="scp -i $HOME/.ssh/deploy_key -o StrictHostKeyChecking=no"
           else
-            SSH_CMD="sshpass -p \"${{ secrets.SSH_PASSWORD }}\" ssh -o StrictHostKeyChecking=no"
-            SCP_CMD="sshpass -p \"${{ secrets.SSH_PASSWORD }}\" scp -o StrictHostKeyChecking=no"
+            SSH_CMD="sshpass -p \"$SSH_PASSWORD\" ssh -o StrictHostKeyChecking=no"
           fi
-          $SSH_CMD $SSH_TARGET "mkdir -p /home/$PROJECT"
+          $SSH_CMD "$SSH_TARGET" "mkdir -p /home/$PROJECT"
 
       - name: Copy image tars
+        env:
+          SSH_USERNAME: ${{ env.SSH_USERNAME }}
+          SSH_HOST: ${{ env.SSH_HOST }}
+          SSH_PASSWORD: ${{ env.SSH_PASSWORD }}
+          SSH_AUTH_METHOD: ${{ env.SSH_AUTH_METHOD }}
         run: |
-          SSH_TARGET="${{ secrets.SSH_USERNAME }}@${{ secrets.SSH_HOST }}"
-          if [ "${{ env.SSH_AUTH_METHOD }}" = "key" ]; then
-            SSH_CMD="ssh -i $HOME/.ssh/deploy_key -o StrictHostKeyChecking=no"
+          SSH_TARGET="$SSH_USERNAME@$SSH_HOST"
+          if [ "$SSH_AUTH_METHOD" = "key" ]; then
             SCP_CMD="scp -i $HOME/.ssh/deploy_key -o StrictHostKeyChecking=no"
           else
-            SSH_CMD="sshpass -p \"${{ secrets.SSH_PASSWORD }}\" ssh -o StrictHostKeyChecking=no"
-            SCP_CMD="sshpass -p \"${{ secrets.SSH_PASSWORD }}\" scp -o StrictHostKeyChecking=no"
+            SCP_CMD="sshpass -p \"$SSH_PASSWORD\" scp -o StrictHostKeyChecking=no"
           fi
-          if ls *.tar 1> /dev/null 2>&1; then
-            $SCP_CMD *.tar $SSH_TARGET:/home/$PROJECT/
+          if ls *.tar 1>/dev/null 2>&1; then
+            $SCP_CMD *.tar "$SSH_TARGET:/home/$PROJECT/"
           else
             echo "No .tar files to copy"
           fi
 
       - name: Upload docker-compose.yml
+        env:
+          SSH_USERNAME: ${{ env.SSH_USERNAME }}
+          SSH_HOST: ${{ env.SSH_HOST }}
+          SSH_PASSWORD: ${{ env.SSH_PASSWORD }}
+          SSH_AUTH_METHOD: ${{ env.SSH_AUTH_METHOD }}
         run: |
-          SSH_TARGET="${{ secrets.SSH_USERNAME }}@${{ secrets.SSH_HOST }}"
-          if [ "${{ env.SSH_AUTH_METHOD }}" = "key" ]; then
+          SSH_TARGET="$SSH_USERNAME@$SSH_HOST"
+          if [ "$SSH_AUTH_METHOD" = "key" ]; then
             SCP_CMD="scp -i $HOME/.ssh/deploy_key -o StrictHostKeyChecking=no"
           else
-            SCP_CMD="sshpass -p \"${{ secrets.SSH_PASSWORD }}\" scp -o StrictHostKeyChecking=no"
+            SCP_CMD="sshpass -p \"$SSH_PASSWORD\" scp -o StrictHostKeyChecking=no"
           fi
-          $SCP_CMD docker-compose.yml $SSH_TARGET:/home/$PROJECT/
+          $SCP_CMD docker-compose.yml "$SSH_TARGET:/home/$PROJECT/"
 
-      - name: Upload .env (single secret blob)
+      - name: Upload environment file
+        env:
+          SSH_USERNAME: ${{ env.SSH_USERNAME }}
+          SSH_HOST: ${{ env.SSH_HOST }}
+          SSH_PASSWORD: ${{ env.SSH_PASSWORD }}
+          SSH_AUTH_METHOD: ${{ env.SSH_AUTH_METHOD }}
+          ENV_FILE_CONTENT: ${{ env.ENV_FILE }}
+          TARGET_BRANCH: ${{ github.ref_name }}
+          TARGET_SHA: ${{ github.sha }}
+          DEPLOYED_AT: ${{ env.GIT_DEPLOYED_AT }}
+          DOCKER_ENV_FILE: ${{ env.DOCKER_ENV_FILE }}
         run: |
-          SSH_TARGET="${{ secrets.SSH_USERNAME }}@${{ secrets.SSH_HOST }}"
-          if [ "${{ env.SSH_AUTH_METHOD }}" = "key" ]; then
+          SSH_TARGET="$SSH_USERNAME@$SSH_HOST"
+          if [ "$SSH_AUTH_METHOD" = "key" ]; then
             SSH_CMD="ssh -i $HOME/.ssh/deploy_key -o StrictHostKeyChecking=no"
           else
-            SSH_CMD="sshpass -p \"${{ secrets.SSH_PASSWORD }}\" ssh -o StrictHostKeyChecking=no"
+            SSH_CMD="sshpass -p \"$SSH_PASSWORD\" ssh -o StrictHostKeyChecking=no"
           fi
-          { echo "${{ secrets.ENV_FILE }}"; echo "GIT_BRANCH=${{ github.ref_name }}"; echo "GIT_COMMIT=${{ github.sha }}"; } | $SSH_CMD $SSH_TARGET "cat > /home/$PROJECT/.env"
+          if printf '%s\n' "$ENV_FILE_CONTENT" | grep -qE '^EXTERNAL_ACCESS_HOST='; then
+            EAH_BLOCK=""
+          else
+            EAH_BLOCK="EXTERNAL_ACCESS_HOST=$SSH_HOST"
+          fi
+          {
+            printf '%s\n' "$ENV_FILE_CONTENT"
+            echo "GIT_BRANCH=$TARGET_BRANCH"
+            echo "GIT_COMMIT=$TARGET_SHA"
+            echo "GIT_DEPLOYED_AT=$DEPLOYED_AT"
+            if [ -n "$EAH_BLOCK" ]; then
+              echo "$EAH_BLOCK"
+            fi
+          } | $SSH_CMD "$SSH_TARGET" "cat > /home/$PROJECT/$DOCKER_ENV_FILE"
 
-      - name: Truncate all Docker container logs (fail-safe for common storage bug which rapidly uses all storage space)
+      - name: Truncate Docker container logs
+        env:
+          SSH_USERNAME: ${{ env.SSH_USERNAME }}
+          SSH_HOST: ${{ env.SSH_HOST }}
+          SSH_PASSWORD: ${{ env.SSH_PASSWORD }}
+          SSH_AUTH_METHOD: ${{ env.SSH_AUTH_METHOD }}
         run: |
-          SSH_TARGET="${{ secrets.SSH_USERNAME }}@${{ secrets.SSH_HOST }}"
-          if [ "${{ env.SSH_AUTH_METHOD }}" = "key" ]; then
+          SSH_TARGET="$SSH_USERNAME@$SSH_HOST"
+          if [ "$SSH_AUTH_METHOD" = "key" ]; then
             SSH_CMD="ssh -i $HOME/.ssh/deploy_key -o StrictHostKeyChecking=no"
           else
-            SSH_CMD="sshpass -p \"${{ secrets.SSH_PASSWORD }}\" ssh -o StrictHostKeyChecking=no"
+            SSH_CMD="sshpass -p \"$SSH_PASSWORD\" ssh -o StrictHostKeyChecking=no"
           fi
-          $SSH_CMD $SSH_TARGET "
-            echo 'Truncating Docker logs to prevent disk issues...'
+          $SSH_CMD "$SSH_TARGET" "
+            echo 'Truncating Docker logs...'
             sudo find /var/lib/docker/containers/ -type f -name '*-json.log' -exec truncate -s 0 {} \; 2>/dev/null || true
           "
 
-      - name: Set global Docker log rotation defaults (10MB / 5 files)
+      - name: Set global Docker log rotation
+        env:
+          SSH_USERNAME: ${{ env.SSH_USERNAME }}
+          SSH_HOST: ${{ env.SSH_HOST }}
+          SSH_PASSWORD: ${{ env.SSH_PASSWORD }}
+          SSH_AUTH_METHOD: ${{ env.SSH_AUTH_METHOD }}
         run: |
-          SSH_TARGET="${{ secrets.SSH_USERNAME }}@${{ secrets.SSH_HOST }}"
-          if [ "${{ env.SSH_AUTH_METHOD }}" = "key" ]; then
+          SSH_TARGET="$SSH_USERNAME@$SSH_HOST"
+          if [ "$SSH_AUTH_METHOD" = "key" ]; then
             SSH_CMD="ssh -i $HOME/.ssh/deploy_key -o StrictHostKeyChecking=no"
           else
-            SSH_CMD="sshpass -p \"${{ secrets.SSH_PASSWORD }}\" ssh -o StrictHostKeyChecking=no"
+            SSH_CMD="sshpass -p \"$SSH_PASSWORD\" ssh -o StrictHostKeyChecking=no"
           fi
-          $SSH_CMD $SSH_TARGET "
-            echo 'Configuring global Docker log rotation...'
+          $SSH_CMD "$SSH_TARGET" "
+            echo 'Configuring Docker log rotation...'
             sudo tee /etc/docker/daemon.json >/dev/null <<'EOF'
           {
             \"log-driver\": \"json-file\",
@@ -160,61 +296,69 @@ jobs:
           "
 
       - name: Create docker network
+        env:
+          SSH_USERNAME: ${{ env.SSH_USERNAME }}
+          SSH_HOST: ${{ env.SSH_HOST }}
+          SSH_PASSWORD: ${{ env.SSH_PASSWORD }}
+          SSH_AUTH_METHOD: ${{ env.SSH_AUTH_METHOD }}
         run: |
-          SSH_TARGET="${{ secrets.SSH_USERNAME }}@${{ secrets.SSH_HOST }}"
-          if [ "${{ env.SSH_AUTH_METHOD }}" = "key" ]; then
+          SSH_TARGET="$SSH_USERNAME@$SSH_HOST"
+          if [ "$SSH_AUTH_METHOD" = "key" ]; then
             SSH_CMD="ssh -i $HOME/.ssh/deploy_key -o StrictHostKeyChecking=no"
           else
-            SSH_CMD="sshpass -p \"${{ secrets.SSH_PASSWORD }}\" ssh -o StrictHostKeyChecking=no"
+            SSH_CMD="sshpass -p \"$SSH_PASSWORD\" ssh -o StrictHostKeyChecking=no"
           fi
-          $SSH_CMD $SSH_TARGET "docker network create edge >/dev/null 2>&1 || true"
+          $SSH_CMD "$SSH_TARGET" "docker network create ${PROJECT}_edge >/dev/null 2>&1 || true"
 
       - name: Prepare cloudflared creds + config
         if: env.CF_TUNNEL_ID != ''
+        env:
+          SSH_USERNAME: ${{ env.SSH_USERNAME }}
+          SSH_HOST: ${{ env.SSH_HOST }}
+          SSH_PASSWORD: ${{ env.SSH_PASSWORD }}
+          SSH_AUTH_METHOD: ${{ env.SSH_AUTH_METHOD }}
+          CF_TUNNEL_ID: ${{ env.CF_TUNNEL_ID }}
+          DOMAIN: ${{ env.DOMAIN }}
+          APP_PORT: ${{ env.APP_PORT }}
+          CF_TUNNEL_CRED_B64: ${{ env.CF_TUNNEL_CRED_B64 }}
         run: |
-          SSH_TARGET="${{ secrets.SSH_USERNAME }}@${{ secrets.SSH_HOST }}"
-          if [ "${{ env.SSH_AUTH_METHOD }}" = "key" ]; then
+          SSH_TARGET="$SSH_USERNAME@$SSH_HOST"
+          if [ "$SSH_AUTH_METHOD" = "key" ]; then
             SSH_CMD="ssh -i $HOME/.ssh/deploy_key -o StrictHostKeyChecking=no"
           else
-            SSH_CMD="sshpass -p \"${{ secrets.SSH_PASSWORD }}\" ssh -o StrictHostKeyChecking=no"
+            SSH_CMD="sshpass -p \"$SSH_PASSWORD\" ssh -o StrictHostKeyChecking=no"
           fi
-          $SSH_CMD $SSH_TARGET "
-            set -e
+          $SSH_CMD "$SSH_TARGET" "set -e
+            export PROJECT='$PROJECT'
+            export CF_TUNNEL_ID='$CF_TUNNEL_ID'
+            export DOMAIN='$DOMAIN'
+            export APP_PORT='$APP_PORT'
             sudo mkdir -p /etc/cloudflared
-            echo '${{ secrets.CF_TUNNEL_CRED_B64 }}' | base64 -d | sudo tee /etc/cloudflared/${CF_TUNNEL_ID}.json >/dev/null
-            sudo tee /etc/cloudflared/${PROJECT}.yml >/dev/null <<'EOF'
-          tunnel: ${CF_TUNNEL_ID}
-          credentials-file: /etc/cloudflared/${CF_TUNNEL_ID}.json
+            printf '%s\n' '$CF_TUNNEL_CRED_B64' | base64 -d | sudo tee /etc/cloudflared/\${CF_TUNNEL_ID}.json >/dev/null
+            sudo tee /etc/cloudflared/\${PROJECT}.yml >/dev/null <<EOF
+          tunnel: \${CF_TUNNEL_ID}
+          credentials-file: /etc/cloudflared/\${CF_TUNNEL_ID}.json
           ingress:
-            - hostname: ${DOMAIN}
-              service: http://${PROJECT}-app:${APP_PORT}
+            - hostname: \${DOMAIN}
+              service: http://app:\${APP_PORT}
             - service: http_status:404
           EOF
           "
 
-      - name: Stop old containers (if any)
+      - name: Load images (while old stack still running)
+        env:
+          SSH_USERNAME: ${{ env.SSH_USERNAME }}
+          SSH_HOST: ${{ env.SSH_HOST }}
+          SSH_PASSWORD: ${{ env.SSH_PASSWORD }}
+          SSH_AUTH_METHOD: ${{ env.SSH_AUTH_METHOD }}
         run: |
-          SSH_TARGET="${{ secrets.SSH_USERNAME }}@${{ secrets.SSH_HOST }}"
-          if [ "${{ env.SSH_AUTH_METHOD }}" = "key" ]; then
+          SSH_TARGET="$SSH_USERNAME@$SSH_HOST"
+          if [ "$SSH_AUTH_METHOD" = "key" ]; then
             SSH_CMD="ssh -i $HOME/.ssh/deploy_key -o StrictHostKeyChecking=no"
           else
-            SSH_CMD="sshpass -p \"${{ secrets.SSH_PASSWORD }}\" ssh -o StrictHostKeyChecking=no"
+            SSH_CMD="sshpass -p \"$SSH_PASSWORD\" ssh -o StrictHostKeyChecking=no"
           fi
-          $SSH_CMD $SSH_TARGET "
-            cd /home/$PROJECT
-            docker-compose down >/dev/null 2>&1 || true
-            docker ps -a --filter 'name=${PROJECT}' --format '{{.Names}}' | xargs -r docker rm -f 2>/dev/null || true
-          "
-
-      - name: Load images
-        run: |
-          SSH_TARGET="${{ secrets.SSH_USERNAME }}@${{ secrets.SSH_HOST }}"
-          if [ "${{ env.SSH_AUTH_METHOD }}" = "key" ]; then
-            SSH_CMD="ssh -i $HOME/.ssh/deploy_key -o StrictHostKeyChecking=no"
-          else
-            SSH_CMD="sshpass -p \"${{ secrets.SSH_PASSWORD }}\" ssh -o StrictHostKeyChecking=no"
-          fi
-          $SSH_CMD $SSH_TARGET "
+          $SSH_CMD "$SSH_TARGET" "
             cd /home/$PROJECT
             for tar in *.tar; do
               if [ -f \"\$tar\" ]; then
@@ -223,45 +367,94 @@ jobs:
             done
           "
 
-      - name: Set environment variables and run docker-compose
+      - name: Stop old containers
+        env:
+          SSH_USERNAME: ${{ env.SSH_USERNAME }}
+          SSH_HOST: ${{ env.SSH_HOST }}
+          SSH_PASSWORD: ${{ env.SSH_PASSWORD }}
+          SSH_AUTH_METHOD: ${{ env.SSH_AUTH_METHOD }}
         run: |
-          SSH_TARGET="${{ secrets.SSH_USERNAME }}@${{ secrets.SSH_HOST }}"
-          if [ "${{ env.SSH_AUTH_METHOD }}" = "key" ]; then
+          SSH_TARGET="$SSH_USERNAME@$SSH_HOST"
+          if [ "$SSH_AUTH_METHOD" = "key" ]; then
             SSH_CMD="ssh -i $HOME/.ssh/deploy_key -o StrictHostKeyChecking=no"
           else
-            SSH_CMD="sshpass -p \"${{ secrets.SSH_PASSWORD }}\" ssh -o StrictHostKeyChecking=no"
+            SSH_CMD="sshpass -p \"$SSH_PASSWORD\" ssh -o StrictHostKeyChecking=no"
           fi
-          $SSH_CMD $SSH_TARGET "
+          $SSH_CMD "$SSH_TARGET" "
+            cd /home/$PROJECT
+            docker compose down >/dev/null 2>&1 || docker-compose down >/dev/null 2>&1 || true
+            docker ps -a --filter 'name=${PROJECT}' --format '{{.Names}}' | xargs -r docker rm -f 2>/dev/null || true
+          "
+
+      - name: Set environment variables and run docker compose
+        env:
+          SSH_USERNAME: ${{ env.SSH_USERNAME }}
+          SSH_HOST: ${{ env.SSH_HOST }}
+          SSH_PASSWORD: ${{ env.SSH_PASSWORD }}
+          SSH_AUTH_METHOD: ${{ env.SSH_AUTH_METHOD }}
+          DOCKER_ENV_FILE: ${{ env.DOCKER_ENV_FILE }}
+          CF_TUNNEL_ID: ${{ env.CF_TUNNEL_ID }}
+          PROJECT: ${{ env.PROJECT }}
+          APP_PORT: ${{ env.APP_PORT }}
+          HOST_PORT: ${{ env.HOST_PORT }}
+          APP_CPUS: ${{ env.APP_CPUS }}
+          APP_MEMORY: ${{ env.APP_MEMORY }}
+          APP_CPUS_RESERVATION: ${{ env.APP_CPUS_RESERVATION }}
+          APP_MEMORY_RESERVATION: ${{ env.APP_MEMORY_RESERVATION }}
+          TARGET_BRANCH: ${{ github.ref_name }}
+          TARGET_SHA: ${{ github.sha }}
+          DEPLOYED_AT: ${{ env.GIT_DEPLOYED_AT }}
+        run: |
+          SSH_TARGET="$SSH_USERNAME@$SSH_HOST"
+          if [ "$SSH_AUTH_METHOD" = "key" ]; then
+            SSH_CMD="ssh -i $HOME/.ssh/deploy_key -o StrictHostKeyChecking=no"
+          else
+            SSH_CMD="sshpass -p \"$SSH_PASSWORD\" ssh -o StrictHostKeyChecking=no"
+          fi
+          $SSH_CMD "$SSH_TARGET" "
+            set -e
             cd /home/$PROJECT
             if [ -z '${HOST_PORT}' ]; then
               sed -i '/^      - \"\${HOST_PORT:-}:\${APP_PORT}\"/d' docker-compose.yml || true
             fi
-            export PROJECT='${PROJECT}'
-            export APP_PORT='${APP_PORT}'
-            export HOST_PORT='${HOST_PORT}'
-            export CF_TUNNEL_ID='${CF_TUNNEL_ID}'
-            export APP_CPUS='${APP_CPUS}' APP_MEMORY='${APP_MEMORY}'
-            export APP_CPUS_RESERVATION='${APP_CPUS_RESERVATION}' APP_MEMORY_RESERVATION='${APP_MEMORY_RESERVATION}'
-            export DATABASE_USER=\$(grep -E '^DATABASE_USER=' .env | cut -d'=' -f2- || echo 'postgres')
-            export DATABASE_PASSWORD=\$(grep -E '^DATABASE_PASSWORD=' .env | cut -d'=' -f2- || echo '')
-            export DATABASE=\$(grep -E '^DATABASE=' .env | cut -d'=' -f2- || echo 'app')
-            if [ -n '${CF_TUNNEL_ID}' ]; then
-              docker-compose --profile cloudflare up -d
+            export PROJECT='$PROJECT'
+            export APP_PORT='$APP_PORT'
+            export HOST_PORT='$HOST_PORT'
+            export CF_TUNNEL_ID='$CF_TUNNEL_ID'
+            export DOCKER_ENV_FILE='$DOCKER_ENV_FILE'
+            export APP_CPUS='$APP_CPUS' APP_MEMORY='$APP_MEMORY'
+            export APP_CPUS_RESERVATION='$APP_CPUS_RESERVATION' APP_MEMORY_RESERVATION='$APP_MEMORY_RESERVATION'
+            export GIT_BRANCH='$TARGET_BRANCH'
+            export GIT_COMMIT='$TARGET_SHA'
+            export GIT_DEPLOYED_AT='$DEPLOYED_AT'
+            export DATABASE_USER=\$(grep -E '^DATABASE_USER=' \"\$DOCKER_ENV_FILE\" | cut -d'=' -f2- || echo 'postgres')
+            export DATABASE_PASSWORD=\$(grep -E '^DATABASE_PASSWORD=' \"\$DOCKER_ENV_FILE\" | cut -d'=' -f2- || echo '')
+            export DATABASE=\$(grep -E '^DATABASE=' \"\$DOCKER_ENV_FILE\" | cut -d'=' -f2- || echo 'app')
+            DC='docker compose'
+            if ! docker compose version >/dev/null 2>&1; then DC='docker-compose'; fi
+            if [ -n \"\$CF_TUNNEL_ID\" ]; then
+              \$DC --env-file \"\$DOCKER_ENV_FILE\" --profile cloudflare up -d
             else
-              docker-compose up -d
+              \$DC --env-file \"\$DOCKER_ENV_FILE\" up -d
             fi
+            rm -f *.tar
           "
 
       - name: Prune unused (non-blocking)
+        env:
+          SSH_USERNAME: ${{ env.SSH_USERNAME }}
+          SSH_HOST: ${{ env.SSH_HOST }}
+          SSH_PASSWORD: ${{ env.SSH_PASSWORD }}
+          SSH_AUTH_METHOD: ${{ env.SSH_AUTH_METHOD }}
         run: |
-          SSH_TARGET="${{ secrets.SSH_USERNAME }}@${{ secrets.SSH_HOST }}"
-          if [ "${{ env.SSH_AUTH_METHOD }}" = "key" ]; then
+          SSH_TARGET="$SSH_USERNAME@$SSH_HOST"
+          if [ "$SSH_AUTH_METHOD" = "key" ]; then
             SSH_CMD="ssh -i $HOME/.ssh/deploy_key -o StrictHostKeyChecking=no"
           else
-            SSH_CMD="sshpass -p \"${{ secrets.SSH_PASSWORD }}\" ssh -o StrictHostKeyChecking=no"
+            SSH_CMD="sshpass -p \"$SSH_PASSWORD\" ssh -o StrictHostKeyChecking=no"
           fi
-          $SSH_CMD $SSH_TARGET "
-            (docker image prune -af \
-             && docker container prune -f \
-             && docker volume prune -f) || true
+          $SSH_CMD "$SSH_TARGET" "
+            docker image prune -af || true
+            docker container prune -f || true
+            docker volume prune -f || true
           "
