@@ -340,7 +340,8 @@ jobs:
           credentials-file: /etc/cloudflared/\${CF_TUNNEL_ID}.json
           ingress:
             - hostname: \${DOMAIN}
-              service: http://app:\${APP_PORT}
+              # Use container_name (\${PROJECT}-app), not service name "app" — on a shared external edge network other stacks may also register "app" and DNS can be ambiguous.
+              service: http://\${PROJECT}-app:\${APP_PORT}
             - service: http_status:404
           EOF
           "
