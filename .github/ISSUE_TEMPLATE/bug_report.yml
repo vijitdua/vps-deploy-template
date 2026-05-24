@@ -1,0 +1,71 @@
+name: Bug report
+description: Report a bug in VPS Deploy Template (workflow, Docker, compose)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Policy:** [Contributing · Open Source](https://vijitdua.com/open-source/contributing) · [Issue template (site)](https://vijitdua.com/open-source/contributing?template=issue)
+
+        - One problem per issue. Include reproduction steps when you can.
+        - Setup and configuration: see `README.md` and `vps-deploy-template/.github/README.md` in this repository.
+        - **Security vulnerability?** See [security policy](https://vijitdua.com/open-source/security) — do not submit a public GitHub issue for serious issues.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: How you copied the template, configured secrets/variables, and triggered the workflow.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What you saw instead of the expected result.
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Template version
+      description: The git tag or release you are using (e.g. v0.0.4).
+      placeholder: e.g. v0.0.4
+    validations:
+      required: true
+
+  - type: input
+    id: workflow_run
+    attributes:
+      label: GitHub Actions run URL
+      description: Link to the failed workflow run, if applicable.
+      placeholder: https://github.com/org/repo/actions/runs/...
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Paste workflow log excerpts or deploy output. Redact secrets, hostnames, and keys.
+      render: shell
+    validations:
+      required: false
